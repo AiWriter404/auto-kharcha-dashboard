@@ -1,4 +1,6 @@
 import json
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import gspread
 import pandas as pd
@@ -8,12 +10,15 @@ st.set_page_config(page_title="Auto Kharcha Dashboard", page_icon="🧵", layout
 
 # Sheet ke tabs aur un ke columns
 TABS = {
-    "operators": ["name", "loom_left", "loom_right", "shift", "active"],
+    "operators": ["name", "loom_left", "loom_right", "shift", "active", "shift_week"],
     "rates": ["item", "unit", "rate"],
     "entries": ["date", "shift", "operator", "loom", "item", "unit", "qty", "rate", "amount"],
     "advances": ["date", "operator", "type", "amount", "note"],
     "settings": ["key", "value"],
+    "looms": ["loom", "item"],
 }
+# Purane operators (jin ka shift_week khali hai) is hafte mein set hue thay
+FIRST_WEEK = date(2026, 12, 25)
 
 
 @st.cache_resource
@@ -26,8 +31,10 @@ def open_sheet(sheet_id):
     existing = {ws.title: ws for ws in book.worksheets()}
     for title, headers in TABS.items():
         ws = existing.get(title) or book.add_worksheet(title, rows=1000, cols=len(headers))
-        if not ws.row_values(1):
-            ws.append_row(headers)
+        if ws.col_count < len(headers):
+            ws.add_cols(len(headers) - ws.col_count)
+        if ws.row_values(1) != headers:
+            ws.update([headers], "A1")
     return book
 
 
@@ -60,13 +67,29 @@ def total_looms(sheet_id):
     return int(found.iloc[0]) if len(found) else 20
 
 
+def today():
+    return datetime.now(ZoneInfo("Asia/Karachi")).date()
+
+
+def week_start(day):
+    """Hafta Friday se shuru hota hai."""
+    return day - timedelta(days=(day.weekday() - 4) % 7)
+
+
+def shift_on(day, base_shift, base_week):
+    """Har naye hafte shift A se B aur B se A ho jati hai."""
+    start = date.fromisoformat(base_week) if base_week else FIRST_WEEK
+    weeks = (week_start(day) - start).days // 7
+    return base_shift if weeks % 2 == 0 else {"A": "B", "B": "A"}[base_shift]
+
+
 def operators_screen(sheet_id, factory):
     df = read_tab(sheet_id, "operators")
     pairs = [f"{n}-{n + 1}" for n in range(1, total_looms(sheet_id), 2)]
     view = pd.DataFrame({
         "name": df["name"],
         "pair": df["loom_left"] + "-" + df["loom_right"],
-        "shift": df["shift"],
+        "shift": [shift_on(today(), b, w) for b, w in zip(df["shift"], df["shift_week"])],
         "active": df["active"].str.upper() != "FALSE",
     })
     pairs += [p for p in view["pair"].unique() if p not in pairs]
@@ -81,7 +104,7 @@ def operators_screen(sheet_id, factory):
             "name": st.column_config.TextColumn("Operator ka naam", required=True),
             "pair": st.column_config.SelectboxColumn("Loom jora", options=pairs, required=True),
             "shift": st.column_config.SelectboxColumn(
-                "Shift (A din, B raat)", options=["A", "B"], required=True
+                "Is hafte ki shift (A din, B raat)", options=["A", "B"], required=True
             ),
             "active": st.column_config.CheckboxColumn("Active", default=True),
         },
@@ -99,6 +122,7 @@ def operators_screen(sheet_id, factory):
             st.error("Aik jora aur shift par sirf aik active operator ho sakta hai.")
         else:
             out[["loom_left", "loom_right"]] = [p.split("-") for p in out["pair"]] or None
+            out["shift_week"] = week_start(today()).isoformat()
             save_tab(sheet_id, "operators", out)
 
 
@@ -148,6 +172,125 @@ def settings_screen(sheet_id, factory):
             save_tab(sheet_id, "settings", pd.DataFrame([["total_looms", int(looms)]], columns=TABS["settings"]))
 
 
+def looms_screen(sheet_id, factory):
+    saved = dict(read_tab(sheet_id, "looms").values.tolist())
+    items = list(read_tab(sheet_id, "rates")["item"])
+    if not items:
+        st.info("Pehle Rates save karen.")
+        return
+    looms = [str(n) for n in range(1, total_looms(sheet_id) + 1)]
+    view = pd.DataFrame({"loom": looms, "item": [saved.get(n, "") for n in looms]})
+    st.caption("Sirf naya tana lagne par item badlen.")
+    edited = st.data_editor(
+        view,
+        hide_index=True,
+        disabled=["loom"],
+        key=f"setup_{factory}_{st.session_state.get('version', 0)}",
+        column_config={
+            "loom": "Loom",
+            "item": st.column_config.SelectboxColumn("Item", options=items),
+        },
+    )
+    if st.button("Loom setup save karen", type="primary"):
+        save_tab(sheet_id, "looms", edited.fillna(""))
+
+
+def entry_screen(sheet_id, factory):
+    now = datetime.now(ZoneInfo("Asia/Karachi"))
+    morning = now.hour < 15  # subah ki entry pichhli raat ki hoti hai
+    col_date, col_shift = st.columns(2)
+    day = col_date.date_input(
+        "Tareekh (shift shuru hone ki)",
+        value=today() - timedelta(days=1) if morning else today(),
+        format="DD/MM/YYYY",
+        key=f"day_{factory}",
+    )
+    shift = col_shift.radio(
+        "Shift", ["A", "B"], index=1 if morning else 0, horizontal=True,
+        format_func={"A": "A (din)", "B": "B (raat)"}.get, key=f"shift_{factory}",
+    )
+
+    ops = read_tab(sheet_id, "operators")
+    rates = read_tab(sheet_id, "rates").set_index("item")
+    setup = dict(read_tab(sheet_id, "looms").values.tolist())
+    entries = read_tab(sheet_id, "entries")
+    mine = (entries["date"] == day.isoformat()) & (entries["shift"] == shift)
+    saved = {r["loom"]: r for r in entries[mine].to_dict("records")}
+
+    on_duty = {}
+    for op in ops.to_dict("records"):
+        if op["active"].upper() != "FALSE" and shift_on(day, op["shift"], op["shift_week"]) == shift:
+            on_duty[op["loom_left"]] = on_duty[op["loom_right"]] = op["name"]
+
+    rows = []
+    for loom in sorted(set(on_duty) | set(saved), key=int):
+        old = saved.get(loom)
+        rows.append({
+            "loom": loom,
+            "operator": old["operator"] if old else on_duty[loom],
+            "shift": shift,
+            "item": old["item"] if old else setup.get(loom, ""),
+            "qty": float(old["qty"]) if old else None,
+        })
+    if not rows:
+        st.info("Is shift mein koi operator nahi. Operators tab check karen.")
+        return
+    view = pd.DataFrame(rows)
+    view["qty"] = view["qty"].astype(float)
+    if saved:
+        st.info("Is shift ka record pehle se save hai. Tabdeeli karke dobara save kar sakte hain.")
+
+    names = sorted(set(ops["name"]) | set(view["operator"]))
+    items = sorted((set(rates.index) | set(view["item"])) - {""})
+    edited = st.data_editor(
+        view,
+        hide_index=True,
+        disabled=["loom", "shift"],
+        key=f"entry_{factory}_{day}_{shift}_{st.session_state.get('version', 0)}",
+        column_config={
+            "loom": "Loom",
+            "operator": st.column_config.SelectboxColumn("Operator", options=names, required=True),
+            "shift": "Shift",
+            "item": st.column_config.SelectboxColumn("Item", options=items),
+            "qty": st.column_config.NumberColumn("Miqdaar", min_value=0.0),
+        },
+    )
+
+    out, problems = [], []
+    for row in edited.to_dict("records"):
+        qty = row["qty"]
+        if pd.isna(qty) or qty <= 0:
+            continue
+        old = saved.get(row["loom"])
+        if old and old["item"] == row["item"]:
+            unit, rate = old["unit"], float(old["rate"])  # purana rate barqarar
+        elif row["item"] in rates.index:
+            unit, rate = rates.loc[row["item"], "unit"], float(rates.loc[row["item"], "rate"])
+        else:
+            problems.append(row["loom"])
+            continue
+        out.append([day.isoformat(), shift, row["operator"], row["loom"], row["item"],
+                    unit, float(qty), rate, round(float(qty) * rate, 2)])
+
+    result = pd.DataFrame(out, columns=TABS["entries"])
+    if problems:
+        st.error("In looms ka item chunen: " + ", ".join(problems))
+    if out:
+        st.write("**Hisaab**")
+        st.dataframe(result[["loom", "operator", "item", "qty", "unit", "rate", "amount"]], hide_index=True)
+        st.dataframe(result.groupby("operator", as_index=False)["amount"].sum(), hide_index=True)
+        st.metric(f"Shift {shift} ka total", f"Rs {result['amount'].sum():,.0f}")
+
+    if st.button("Shift save karen", type="primary", disabled=bool(problems) or not (out or saved)):
+        read_tab.clear()
+        latest = read_tab(sheet_id, "entries")
+        keep = latest[~((latest["date"] == day.isoformat()) & (latest["shift"] == shift))].copy()
+        for col in ["qty", "rate", "amount"]:
+            keep[col] = pd.to_numeric(keep[col])
+        all_rows = keep.values.tolist() + out
+        save_tab(sheet_id, "entries", pd.DataFrame(all_rows, columns=TABS["entries"], dtype=object))
+
+
 def require_admin():
     """Sirf allowed_emails wale Google accounts aage ja sakte hain."""
     try:
@@ -188,7 +331,13 @@ try:
         st.success(st.session_state.pop("saved"))
 
     st.subheader(f"Factory {factory}")
-    tab_ops, tab_rates, tab_set = st.tabs(["Operators", "Rates", "Settings"])
+    tab_entry, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
+        ["Rozana Entry", "Operators", "Rates", "Loom Setup", "Settings"]
+    )
+    with tab_entry:
+        entry_screen(sheet_id, factory)
+    with tab_looms:
+        looms_screen(sheet_id, factory)
     with tab_ops:
         operators_screen(sheet_id, factory)
     with tab_rates:
