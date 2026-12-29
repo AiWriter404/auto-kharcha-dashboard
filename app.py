@@ -92,38 +92,53 @@ def operators_screen(sheet_id, factory):
         "shift": [shift_on(today(), b, w) for b, w in zip(df["shift"], df["shift_week"])],
         "active": df["active"].str.upper() != "FALSE",
     })
-    pairs += [p for p in view["pair"].unique() if p not in pairs]
 
-    st.caption("Nayi row: table ke neeche khali line. Delete: row select karke Delete key.")
+    def save(table):
+        working = table[table["active"].astype(bool)]
+        if (table[["name", "pair", "shift"]] == "").any().any():
+            st.error("Har operator ka naam, loom jora aur shift lazmi hai.")
+        elif table["name"].str.lower().duplicated().any():
+            st.error("Ye naam pehle se mojood hai.")
+        elif working.duplicated(["pair", "shift"]).any():
+            st.error("Is jore aur shift par pehle se aik operator hai.")
+        else:
+            out = table.copy()
+            out["loom_left"] = [p.split("-")[0] for p in out["pair"]]
+            out["loom_right"] = [p.split("-")[1] for p in out["pair"]]
+            out["shift_week"] = week_start(today()).isoformat()
+            save_tab(sheet_id, "operators", out)
+
+    st.write("**Naya operator**")
+    with st.form(f"new_op_{factory}_{st.session_state.get('version', 0)}"):
+        name = st.text_input("Operator ka naam")
+        pair = st.selectbox("Loom jora", pairs)
+        shift = st.radio("Is hafte ki shift", ["A", "B"], horizontal=True,
+                         format_func={"A": "A (din)", "B": "B (raat)"}.get)
+        add = st.form_submit_button("Operator add karen", type="primary")
+    if add:
+        row = pd.DataFrame([{"name": name.strip(), "pair": pair, "shift": shift, "active": True}])
+        save(row if view.empty else pd.concat([view, row], ignore_index=True))
+
+    if view.empty:
+        return
+    st.write("**Mojooda operators**")
+    st.caption("Kaam chhor dene wale operator ka Active tick hata kar save karen.")
+    pairs += [p for p in view["pair"].unique() if p not in pairs]
     edited = st.data_editor(
         view,
-        num_rows="dynamic",
         hide_index=True,
         key=f"ops_{factory}_{st.session_state.get('version', 0)}",
         column_config={
-            "name": st.column_config.TextColumn("Operator ka naam", required=True),
-            "pair": st.column_config.SelectboxColumn("Loom jora", options=pairs, required=True),
-            "shift": st.column_config.SelectboxColumn(
-                "Is hafte ki shift (A din, B raat)", options=["A", "B"], required=True
-            ),
-            "active": st.column_config.CheckboxColumn("Active", default=True),
+            "name": st.column_config.TextColumn("Operator ka naam"),
+            "pair": st.column_config.SelectboxColumn("Loom jora", options=pairs),
+            "shift": st.column_config.SelectboxColumn("Is hafte ki shift", options=["A", "B"]),
+            "active": st.column_config.CheckboxColumn("Active"),
         },
     )
-
-    if st.button("Operators save karen", type="primary"):
+    if st.button("Tabdeeli save karen"):
         out = edited.fillna({"name": "", "pair": "", "shift": "", "active": True}).copy()
         out["name"] = out["name"].str.strip()
-        working = out[out["active"].astype(bool)]
-        if (out[["name", "pair", "shift"]] == "").any().any():
-            st.error("Har row mein naam, loom jora aur shift lazmi hai.")
-        elif out["name"].str.lower().duplicated().any():
-            st.error("Do operators ka naam aik jaisa nahi ho sakta.")
-        elif working.duplicated(["pair", "shift"]).any():
-            st.error("Aik jora aur shift par sirf aik active operator ho sakta hai.")
-        else:
-            out[["loom_left", "loom_right"]] = [p.split("-") for p in out["pair"]] or None
-            out["shift_week"] = week_start(today()).isoformat()
-            save_tab(sheet_id, "operators", out)
+        save(out)
 
 
 def rates_screen(sheet_id, factory):
@@ -142,11 +157,11 @@ def rates_screen(sheet_id, factory):
         hide_index=True,
         key=f"rates_{factory}_{st.session_state.get('version', 0)}",
         column_config={
-            "item": st.column_config.TextColumn("Item", required=True),
+            "item": st.column_config.TextColumn("Item"),
             "unit": st.column_config.SelectboxColumn(
-                "Unit", options=["piece", "meter"], required=True
+                "Unit", options=["piece", "meter"]
             ),
-            "rate": st.column_config.NumberColumn("Rate (Rs)", min_value=0.0, required=True),
+            "rate": st.column_config.NumberColumn("Rate (Rs)", min_value=0.0),
         },
     )
 
@@ -161,196 +176,4 @@ def rates_screen(sheet_id, factory):
             save_tab(sheet_id, "rates", out)
 
 
-def settings_screen(sheet_id, factory):
-    looms = st.number_input(
-        "Total looms", min_value=2, step=2, value=total_looms(sheet_id), key=f"looms_{factory}"
-    )
-    if st.button("Setting save karen", type="primary"):
-        if looms % 2:
-            st.error("Looms jore mein hain, is liye juft (even) number likhen.")
-        else:
-            save_tab(sheet_id, "settings", pd.DataFrame([["total_looms", int(looms)]], columns=TABS["settings"]))
-
-
-def looms_screen(sheet_id, factory):
-    saved = dict(read_tab(sheet_id, "looms").values.tolist())
-    items = list(read_tab(sheet_id, "rates")["item"])
-    if not items:
-        st.info("Pehle Rates save karen.")
-        return
-    looms = [str(n) for n in range(1, total_looms(sheet_id) + 1)]
-    view = pd.DataFrame({"loom": looms, "item": [saved.get(n, "") for n in looms]})
-    st.caption("Sirf naya tana lagne par item badlen.")
-    edited = st.data_editor(
-        view,
-        hide_index=True,
-        disabled=["loom"],
-        key=f"setup_{factory}_{st.session_state.get('version', 0)}",
-        column_config={
-            "loom": "Loom",
-            "item": st.column_config.SelectboxColumn("Item", options=items),
-        },
-    )
-    if st.button("Loom setup save karen", type="primary"):
-        save_tab(sheet_id, "looms", edited.fillna(""))
-
-
-def entry_screen(sheet_id, factory):
-    now = datetime.now(ZoneInfo("Asia/Karachi"))
-    morning = now.hour < 15  # subah ki entry pichhli raat ki hoti hai
-    col_date, col_shift = st.columns(2)
-    day = col_date.date_input(
-        "Tareekh (shift shuru hone ki)",
-        value=today() - timedelta(days=1) if morning else today(),
-        format="DD/MM/YYYY",
-        key=f"day_{factory}",
-    )
-    shift = col_shift.radio(
-        "Shift", ["A", "B"], index=1 if morning else 0, horizontal=True,
-        format_func={"A": "A (din)", "B": "B (raat)"}.get, key=f"shift_{factory}",
-    )
-
-    ops = read_tab(sheet_id, "operators")
-    rates = read_tab(sheet_id, "rates").set_index("item")
-    setup = dict(read_tab(sheet_id, "looms").values.tolist())
-    entries = read_tab(sheet_id, "entries")
-    mine = (entries["date"] == day.isoformat()) & (entries["shift"] == shift)
-    saved = {r["loom"]: r for r in entries[mine].to_dict("records")}
-
-    on_duty = {}
-    for op in ops.to_dict("records"):
-        if op["active"].upper() != "FALSE" and shift_on(day, op["shift"], op["shift_week"]) == shift:
-            on_duty[op["loom_left"]] = on_duty[op["loom_right"]] = op["name"]
-
-    rows = []
-    for loom in sorted(set(on_duty) | set(saved), key=int):
-        old = saved.get(loom)
-        rows.append({
-            "loom": loom,
-            "operator": old["operator"] if old else on_duty[loom],
-            "shift": shift,
-            "item": old["item"] if old else setup.get(loom, ""),
-            "qty": float(old["qty"]) if old else None,
-        })
-    if not rows:
-        st.info("Is shift mein koi operator nahi. Operators tab check karen.")
-        return
-    view = pd.DataFrame(rows)
-    view["qty"] = view["qty"].astype(float)
-    if saved:
-        st.info("Is shift ka record pehle se save hai. Tabdeeli karke dobara save kar sakte hain.")
-
-    names = sorted(set(ops["name"]) | set(view["operator"]))
-    items = sorted((set(rates.index) | set(view["item"])) - {""})
-    edited = st.data_editor(
-        view,
-        hide_index=True,
-        disabled=["loom", "shift"],
-        key=f"entry_{factory}_{day}_{shift}_{st.session_state.get('version', 0)}",
-        column_config={
-            "loom": "Loom",
-            "operator": st.column_config.SelectboxColumn("Operator", options=names, required=True),
-            "shift": "Shift",
-            "item": st.column_config.SelectboxColumn("Item", options=items),
-            "qty": st.column_config.NumberColumn("Miqdaar", min_value=0.0),
-        },
-    )
-
-    out, problems = [], []
-    for row in edited.to_dict("records"):
-        qty = row["qty"]
-        if pd.isna(qty) or qty <= 0:
-            continue
-        old = saved.get(row["loom"])
-        if old and old["item"] == row["item"]:
-            unit, rate = old["unit"], float(old["rate"])  # purana rate barqarar
-        elif row["item"] in rates.index:
-            unit, rate = rates.loc[row["item"], "unit"], float(rates.loc[row["item"], "rate"])
-        else:
-            problems.append(row["loom"])
-            continue
-        out.append([day.isoformat(), shift, row["operator"], row["loom"], row["item"],
-                    unit, float(qty), rate, round(float(qty) * rate, 2)])
-
-    result = pd.DataFrame(out, columns=TABS["entries"])
-    if problems:
-        st.error("In looms ka item chunen: " + ", ".join(problems))
-    if out:
-        st.write("**Hisaab**")
-        st.dataframe(result[["loom", "operator", "item", "qty", "unit", "rate", "amount"]], hide_index=True)
-        st.dataframe(result.groupby("operator", as_index=False)["amount"].sum(), hide_index=True)
-        st.metric(f"Shift {shift} ka total", f"Rs {result['amount'].sum():,.0f}")
-
-    if st.button("Shift save karen", type="primary", disabled=bool(problems) or not (out or saved)):
-        read_tab.clear()
-        latest = read_tab(sheet_id, "entries")
-        keep = latest[~((latest["date"] == day.isoformat()) & (latest["shift"] == shift))].copy()
-        for col in ["qty", "rate", "amount"]:
-            keep[col] = pd.to_numeric(keep[col])
-        all_rows = keep.values.tolist() + out
-        save_tab(sheet_id, "entries", pd.DataFrame(all_rows, columns=TABS["entries"], dtype=object))
-
-
-def require_admin():
-    """Sirf allowed_emails wale Google accounts aage ja sakte hain."""
-    try:
-        ready = "auth" in st.secrets and "allowed_emails" in st.secrets
-    except FileNotFoundError:
-        ready = False
-    if not ready:
-        st.warning("Login ki secrets set nahi hain: allowed_emails aur [auth].")
-        st.stop()
-
-    if not st.user.is_logged_in:
-        st.info("Ye dashboard sirf Admin ke liye hai.")
-        st.button("Login with Google", type="primary", on_click=st.login)
-        st.stop()
-
-    email = str(st.user.get("email", "")).lower()
-    allowed = [e.strip().lower() for e in st.secrets["allowed_emails"]]
-    if email not in allowed or not st.user.get("email_verified", False):
-        st.error(f"{email} ko ijazat nahi hai.")
-        st.button("Logout", on_click=st.logout)
-        st.stop()
-
-    st.sidebar.write(f"Login: {email}")
-    st.sidebar.button("Logout", on_click=st.logout)
-
-
-st.title("🧵 Auto Kharcha Dashboard")
-st.caption("Power loom operators ki mazdoori ka hisaab")
-
-require_admin()
-
-try:
-    factories = dict(st.secrets["factories"]) if "factories" in st.secrets else {"F1": st.secrets["sheet_id"]}
-    factory = st.sidebar.selectbox("Factory", list(factories))
-    sheet_id = factories[factory]
-    open_sheet(sheet_id)
-    if "saved" in st.session_state:
-        st.success(st.session_state.pop("saved"))
-
-    st.subheader(f"Factory {factory}")
-    tab_entry, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
-        ["Rozana Entry", "Operators", "Rates", "Loom Setup", "Settings"]
-    )
-    with tab_entry:
-        entry_screen(sheet_id, factory)
-    with tab_looms:
-        looms_screen(sheet_id, factory)
-    with tab_ops:
-        operators_screen(sheet_id, factory)
-    with tab_rates:
-        rates_screen(sheet_id, factory)
-    with tab_set:
-        settings_screen(sheet_id, factory)
-except KeyError as e:
-    st.error(f"Secrets mein ye cheez nahi mili: {e}")
-except json.JSONDecodeError:
-    st.error("service_account_json theek paste nahi hua.")
-except PermissionError:
-    st.error("Sheet ki ijazat nahi. Sheet service account se share honi chahiye.")
-except gspread.SpreadsheetNotFound:
-    st.error("Sheet nahi mili. Sheet ID check karen.")
-except gspread.exceptions.APIError:
-    st.error("Google Sheets ne jawab nahi diya. 1 minute baad page refresh karen.")
+def settings_screen(sheet_id,
