@@ -338,6 +338,8 @@ st.caption("Power loom operators ki mazdoori ka hisaab")
 require_admin()
 
 try:
+    from advance import advance_screen, week_screen
+
     factories = dict(st.secrets["factories"]) if "factories" in st.secrets else {"F1": st.secrets["sheet_id"]}
     factory = st.sidebar.selectbox("Factory", list(factories))
     sheet_id = factories[factory]
@@ -346,11 +348,15 @@ try:
         st.toast(st.session_state.pop("saved"), icon="✅")
 
     st.subheader(f"Factory {factory}")
-    tab_entry, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
-        ["Rozana Entry", "Operators", "Rates", "Loom Setup", "Settings"]
+    tab_entry, tab_adv, tab_week, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
+        ["Rozana Entry", "Advance", "Hafta Hisaab", "Operators", "Rates", "Loom Setup", "Settings"]
     )
     with tab_entry:
         entry_screen(sheet_id, factory)
+    with tab_adv:
+        advance_screen(sheet_id, factory, read_tab, save_tab, today)
+    with tab_week:
+        week_screen(sheet_id, factory, read_tab, save_tab, today, week_start)
     with tab_looms:
         looms_screen(sheet_id, factory)
     with tab_ops:
