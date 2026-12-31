@@ -336,27 +336,38 @@ st.title("🧵 Auto Kharcha Dashboard")
 st.caption("Power loom operators ki mazdoori ka hisaab")
 
 require_admin()
-
 try:
     from advance import advance_screen, week_screen
+    from extra import NEW_TABS, combined, ensure_tabs, warping_screen, winder_screen
+    from reports import report_screen
+
+    TABS.update(NEW_TABS)
 
     factories = dict(st.secrets["factories"]) if "factories" in st.secrets else {"F1": st.secrets["sheet_id"]}
     factory = st.sidebar.selectbox("Factory", list(factories))
     sheet_id = factories[factory]
-    open_sheet(sheet_id)
+    ensure_tabs(sheet_id, open_sheet(sheet_id))
+    everyone = combined(read_tab)
     if "saved" in st.session_state:
         st.toast(st.session_state.pop("saved"), icon="✅")
 
     st.subheader(f"Factory {factory}")
-    tab_entry, tab_adv, tab_week, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
-        ["Rozana Entry", "Advance", "Hafta Hisaab", "Operators", "Rates", "Loom Setup", "Settings"]
+    tab_entry, tab_warp, tab_wind, tab_adv, tab_week, tab_rep, tab_ops, tab_rates, tab_looms, tab_set = st.tabs(
+        ["Loom Entry", "Warping", "Winder", "Advance", "Hafta Hisaab", "Reports",
+         "Loom Operators", "Loom Rates", "Loom Setup", "Settings"]
     )
+    with tab_warp:
+        warping_screen(sheet_id, factory, read_tab, save_tab, today)
+    with tab_wind:
+        winder_screen(sheet_id, factory, read_tab, save_tab, today, week_start)
+    with tab_rep:
+        report_screen(sheet_id, factory, read_tab, today, week_start)
     with tab_entry:
         entry_screen(sheet_id, factory)
     with tab_adv:
-        advance_screen(sheet_id, factory, read_tab, save_tab, today)
+        advance_screen(sheet_id, factory, everyone, save_tab, today)
     with tab_week:
-        week_screen(sheet_id, factory, read_tab, save_tab, today, week_start)
+        week_screen(sheet_id, factory, everyone, save_tab, today, week_start)
     with tab_looms:
         looms_screen(sheet_id, factory)
     with tab_ops:
